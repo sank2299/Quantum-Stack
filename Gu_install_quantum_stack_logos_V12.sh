@@ -438,8 +438,13 @@ section "16/16  NVIDIA CUDA-Q"
 ENV="cudaq_env"
 create_env "$ENV" "3.11"
 pip_install "$ENV" cudaq
-VER=$(get_version "$ENV" "import cudaq; print(cudaq.__version__)")
-log_ok "CUDA-Q version: $VER"
+VER_RAW=$(get_version "$ENV" "import cudaq; print(cudaq.__version__)")
+# cudaq.__version__ returns a full descriptive string (e.g. "CUDA-Q Version
+# 0.15.1 (https://...)") instead of a plain semver, which breaks write_module
+# since it uses $VER as a filename. Extract just the numeric version here.
+VER=$(echo "$VER_RAW" | grep -oP '\d+\.\d+(\.\d+)?' | head -1)
+[[ -z "$VER" ]] && VER="unknown"
+log_ok "CUDA-Q version: $VER_RAW"
 register_kernel "$ENV" "cudaq" "NVIDIA CUDA-Q"
 write_module "$ENV" "NVIDIA-CUDA-Q" "$VER" "cudaq"
 
@@ -725,3 +730,4 @@ echo ""
 echo "  Load a module:   source /etc/profile.d/modules.sh && module load pennylane"
 echo "  List modules:    module avail"
 echo ""
+
