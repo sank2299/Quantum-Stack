@@ -478,7 +478,7 @@ declare -A LOGO_MAP=(
     [qiskit]="Qiskit"
     [qcircuits]="Qcircuit"
     [quest]="Quest"
-    [tensorflowQ]="TensorFlowQ"
+    [tensorflowq]="TensorFlowQ"
     [perceval]="Perceval"
     [mqt]="MQT"
     [oqs]="Liboqs"
@@ -581,94 +581,73 @@ fetch_logo_repo() {
     fi
 }
 
-# Discovers Jupyter kernels actually present on this system. Prefers
-# `jupyter kernelspec list` (authoritative — reads the same dirs Jupyter
-# itself uses) run from whichever conda env has a jupyter binary, and falls
-# back to scanning $KERNELS_BASE_DIR directly if that isn't available.
-discover_kernels() {
-    local -a found=()
-    local jupyter_bin=""
-
-    for cand in "$ENVS_DIR"/*/bin/jupyter; do
-        [[ -x "$cand" ]] && { jupyter_bin="$cand"; break; }
-    done
-
-    if [[ -n "$jupyter_bin" ]]; then
-        log "Discovering kernels via: $jupyter_bin kernelspec list"
-        while IFS= read -r kname; do
-            [[ -n "$kname" ]] && found+=("$kname")
-        done < <(sudo -u admin "$jupyter_bin" kernelspec list 2>/dev/null | tail -n +2 | awk '{print $1}')
+# Walks $LOGO_CLONE_DIR/$IMAGES_REPO_SUBDIR/<App>/ folders (one per
+# framework, as cloned from the repo). For each folder, finds the matching
+# Jupyter kernel name via LOGO_MAP, confirms that kernel is actually
+# installed at $KERNELS_BASE_DIR/<kernel>/, and — only then — copies
+# logo-32x32.png / logo-64x64.png / logo-svg.svg into that kernel's
+# directory, replacing the existing logo files in place.
+apply_logos_from_repo() {
+    local images_dir="$LOGO_CLONE_DIR/$IMAGES_REPO_SUBDIR"
+    if [[ ! -d "$images_dir" ]]; then
+        log_err "Images directory not found: $images_dir"
+        return 1
     fi
 
-    if [[ ${#found[@]} -eq 0 && -d "$KERNELS_BASE_DIR" ]]; then
-        log "Falling back to directory scan: $KERNELS_BASE_DIR"
-        for d in "$KERNELS_BASE_DIR"/*/; do
-            [[ -f "${d}kernel.json" ]] && found+=("$(basename "$d")")
+    log "Scanning image folders in: $images_dir"
+    local applied=0
+
+    for app_dir in "$images_dir"/*/; do
+        [[ -d "$app_dir" ]] || continue
+        local app_name; app_name="$(basename "$app_dir")"
+
+        # Reverse-lookup LOGO_MAP: which kernel name maps to this folder?
+        local matched_kname=""
+        for kname in "${!LOGO_MAP[@]}"; do
+            if [[ "${LOGO_MAP[$kname]}" == "$app_name" ]]; then
+                matched_kname="$kname"
+                break
+            fi
         done
-    fi
 
-    printf '%s\n' "${found[@]}"
-}
+        if [[ -z "$matched_kname" ]]; then
+            log_skip "No kernel mapping for image folder: $app_name"
+            continue
+        fi
 
-# Replaces logo-32x32.png / logo-64x64.png / logo-svg.svg inside an installed
-# kernel's directory (alongside its kernel.json) with the matching files
-# from the cloned repo.
-apply_kernel_logo() {
-    local kname="$1"
-    local folder="${LOGO_MAP[$kname]:-}"
-    if [[ -z "$folder" ]]; then
-        log_warn "No logo mapping defined for kernel: $kname — leaving default logo"
-        return 0
-    fi
+        local kdir="$KERNELS_BASE_DIR/$matched_kname"
+        if [[ ! -f "$kdir/kernel.json" ]]; then
+            log_warn "Kernel '$matched_kname' not installed (expected $kdir) — skipping $app_name"
+            continue
+        fi
 
-    local src_dir="$LOGO_CLONE_DIR/$IMAGES_REPO_SUBDIR/$folder"
-    local kdir="$KERNELS_BASE_DIR/$kname"
+        local copied=0
+        for f in logo-32x32.png logo-64x64.png logo-svg.svg; do
+            if [[ -f "${app_dir}${f}" ]]; then
+                cp -f "${app_dir}${f}" "$kdir/$f"
+                copied=1
+            fi
+        done
 
-    if [[ ! -d "$src_dir" ]]; then
-        log_warn "Logo folder not found for $kname: $src_dir — skipping"
-        return 0
-    fi
-    if [[ ! -f "$kdir/kernel.json" ]]; then
-        log_warn "Kernel not found at $kdir — skipping logo for $kname"
-        return 0
-    fi
-
-    local copied=0
-    for f in logo-32x32.png logo-64x64.png logo-svg.svg; do
-        if [[ -f "$src_dir/$f" ]]; then
-            cp -f "$src_dir/$f" "$kdir/$f"
-            copied=1
+        if [[ $copied -eq 1 ]]; then
+            chmod a+rX "$kdir"/logo-* 2>/dev/null || true
+            log_ok "Custom logo applied: $matched_kname (from $app_name)"
+            applied=$((applied + 1))
+        else
+            log_warn "No logo-32x32.png / logo-64x64.png / logo-svg.svg found in $app_dir"
         fi
     done
 
-    if [[ $copied -eq 1 ]]; then
-        chmod a+rX "$kdir"/logo-* 2>/dev/null || true
-        log_ok "Custom logo applied: $kname (from $folder)"
-    else
-        log_warn "No logo-32x32.png / logo-64x64.png / logo-svg.svg found in $src_dir"
-    fi
+    log_ok "Logo pass complete: $applied kernel(s) updated"
 }
 
 prompt_github_details
 fetch_logo_repo
 
 if [[ "$SKIP_LOGOS" != "1" ]]; then
-    log "Checking installed applications against their Jupyter kernels..."
-    mapfile -t INSTALLED_KERNELS < <(discover_kernels)
-
-    if [[ ${#INSTALLED_KERNELS[@]} -eq 0 ]]; then
-        log_warn "No installed Jupyter kernels found — nothing to re-brand"
-    else
-        log_ok "Found ${#INSTALLED_KERNELS[@]} installed kernel(s): ${INSTALLED_KERNELS[*]}"
-        for kname in "${INSTALLED_KERNELS[@]}"; do
-            if [[ -n "${LOGO_MAP[$kname]:-}" ]]; then
-                apply_kernel_logo "$kname"
-            else
-                log_skip "Kernel '$kname' has no known logo mapping — leaving as-is"
-            fi
-        done
-        chmod -R a+rX "$KERNELS_BASE_DIR" 2>/dev/null || true
-    fi
+    apply_logos_from_repo
+    chmod -R a+rX "$KERNELS_BASE_DIR" 2>/dev/null || true
+    log_warn "If JupyterLab tabs were already open, hard-refresh the browser (Ctrl+Shift+R) or restart the user's Jupyter server to see the new icons — copied files don't repaint an already-loaded page."
 else
     log_skip "Custom kernel logo step skipped"
 fi
